@@ -4,6 +4,9 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -69,13 +72,21 @@ class MainActivity : ComponentActivity() {
     private val adapter get() = manager.adapter
     private val handler = Handler(Looper.getMainLooper())
     private var callback: ScanCallback? = null
+    private var advertiseCallback: AdvertiseCallback? = null
     private val observations = mutableStateListOf<Observation>()
     private val devices = mutableStateMapOf<String, DeviceView>()
     private val history = mutableStateListOf<SessionSummary>()
     private var scanning by mutableStateOf(false)
-    private var screen by mutableIntStateOf(0) // 0 setup, 1 live, 2 results, 3 history
+    private var advertising by mutableStateOf(false)
+    private var screen by mutableIntStateOf(0) // 0 setup, 1 scan, 2 results, 3 history, 4 advertiser
+    private var operationMode by mutableIntStateOf(0) // 0 scanner, 1 advertiser
+    private var pendingBluetoothAction by mutableIntStateOf(0) // 0 none, 1 scan, 2 advertise
     private var status by mutableStateOf("Ready for experiment")
     private var mode by mutableIntStateOf(ScanSettings.SCAN_MODE_LOW_LATENCY)
+    private var advertiserIdentifier by mutableStateOf("TEST01")
+    private var advertiserPayload by mutableStateOf("BLE Research")
+    private var advertisingMode by mutableIntStateOf(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+    private var transmissionPower by mutableIntStateOf(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
     private var distance by mutableIntStateOf(1)
     private var trial by mutableIntStateOf(1)
     private var session = ""
@@ -113,11 +124,21 @@ class MainActivity : ComponentActivity() {
     private val enableBluetoothLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        val action = pendingBluetoothAction
+        pendingBluetoothAction = 0
         if (result.resultCode == RESULT_OK && adapter?.isEnabled == true) {
-            status = "Bluetooth enabled. Starting scan…"
-            startScan()
+            when (action) {
+                1 -> {
+                    status = "Bluetooth enabled. Starting scan…"
+                    startScan()
+                }
+                2 -> {
+                    status = "Bluetooth enabled. Starting advertiser…"
+                    startAdvertising()
+                }
+            }
         } else {
-            status = "Bluetooth must be enabled to scan"
+            status = "Bluetooth must be enabled to use BLE"
         }
     }
 
@@ -129,8 +150,8 @@ class MainActivity : ComponentActivity() {
 
     private fun permissions(): Array<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.ACCESS_FINE_LOCATION)
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE,
+                Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_FINE_LOCATION)
         else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
 
     private fun hasPermissions() = permissions().all {
@@ -149,87 +170,227 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.fillMaxWidth().background(Navy).padding(20.dp)) {
                 Text("◈  BLE RESEARCH", color = Color.White,
                     style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Advertiser Detection Laboratory", color = Color(0xFFDCE9FF),
+                Text("Scanner & Advertiser Laboratory", color = Color(0xFFDCE9FF),
                     style = MaterialTheme.typography.bodyMedium)
             }
             when (screen) {
-                0 -> SetupScreen {
-                    if (!hasPermissions()) permissionLauncher.launch(permissions())
-                    else startScan()
-                }
+                0 -> SetupScreen(
+                    onStartScanner = {
+                        if (!hasPermissions()) permissionLauncher.launch(permissions()) else startScan()
+                    },
+                    onStartAdvertiser = {
+                        if (!hasPermissions()) permissionLauncher.launch(permissions()) else startAdvertising()
+                    }
+                )
                 1 -> LiveScreen { stopScan(false) }
                 2 -> ResultsScreen(
                     onExport = { exportLauncher.launch("BLE_${session}_${modeLabel()}_${distance}m_T${trial}.csv") },
                     onNew = { screen = 0 },
                     onHistory = { screen = 3 }
                 )
-                else -> HistoryScreen(onBack = { screen = 0 })
+                3 -> HistoryScreen(onBack = { screen = 0 })
+                else -> AdvertiserScreen(onStop = ::stopAdvertising)
             }
         }
     }
 
     @Composable
-    private fun SetupScreen(onStart: () -> Unit) {
+    private fun SetupScreen(onStartScanner: () -> Unit, onStartAdvertiser: () -> Unit) {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding(),
+            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Text("Experiment Setup", style = MaterialTheme.typography.headlineSmall,
+                Text("BLE Laboratory", style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold, color = Navy)
-                Text("Configure your controlled BLE scanning session", color = Color.DarkGray)
+                Text("Choose whether this phone scans or broadcasts BLE data", color = Color.DarkGray)
             }
             item {
-                Panel("01  Scan mode") {
+                Panel("Select operating mode") {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ChoiceCard("Low Power", "Energy efficient",
-                            mode == ScanSettings.SCAN_MODE_LOW_POWER, Modifier.weight(1f)) {
-                            mode = ScanSettings.SCAN_MODE_LOW_POWER
+                        ChoiceCard("Scanner", "Discover signals", operationMode == 0, Modifier.weight(1f)) {
+                            operationMode = 0
                         }
-                        ChoiceCard("Low Latency", "Higher scan duty cycle",
-                            mode == ScanSettings.SCAN_MODE_LOW_LATENCY, Modifier.weight(1f)) {
-                            mode = ScanSettings.SCAN_MODE_LOW_LATENCY
+                        ChoiceCard("Advertiser", "Broadcast data", operationMode == 1, Modifier.weight(1f)) {
+                            operationMode = 1
+                        }
+                    }
+                }
+            }
+            if (operationMode == 0) {
+                item {
+                    Panel("01  Scan mode") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ChoiceCard("Low Power", "Energy efficient",
+                                mode == ScanSettings.SCAN_MODE_LOW_POWER, Modifier.weight(1f)) {
+                                mode = ScanSettings.SCAN_MODE_LOW_POWER
+                            }
+                            ChoiceCard("Low Latency", "Higher duty cycle",
+                                mode == ScanSettings.SCAN_MODE_LOW_LATENCY, Modifier.weight(1f)) {
+                                mode = ScanSettings.SCAN_MODE_LOW_LATENCY
+                            }
+                        }
+                    }
+                }
+                item {
+                    Panel("02  Distance between phones") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            listOf(1, 5, 10).forEach { d ->
+                                ChoiceCard("$d m", "", distance == d, Modifier.weight(1f)) { distance = d }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Panel("03  Trial number") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            (1..3).forEach { t ->
+                                ChoiceCard("Trial $t", "", trial == t, Modifier.weight(1f)) { trial = t }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Panel("Scanner details") {
+                        Detail("Known advertiser", "TEST01")
+                        Detail("Scan duration", "60 seconds")
+                        Detail("Output", "CSV observations + session metadata")
+                    }
+                }
+                item {
+                    Button(onClick = onStartScanner, modifier = Modifier.fillMaxWidth().height(54.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Blue)) {
+                        Text("▶  Start 60-second scan")
+                    }
+                    OutlinedButton(onClick = { screen = 3 },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Text("View experiment history (${history.size})")
+                    }
+                }
+            } else {
+                item {
+                    Panel("01  Advertiser identity") {
+                        Text("This identifier is placed at the start of the manufacturer payload.",
+                            style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
+                        OutlinedTextField(
+                            value = advertiserIdentifier,
+                            onValueChange = { advertiserIdentifier = it.take(12) },
+                            label = { Text("Advertiser identifier") },
+                            supportingText = { Text("Default TEST01 keeps the scanner's known-advertiser analysis.") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                item {
+                    Panel("02  Advertising payload") {
+                        OutlinedTextField(
+                            value = advertiserPayload,
+                            onValueChange = { advertiserPayload = it.take(10) },
+                            label = { Text("Payload text") },
+                            supportingText = { Text("Sent as identifier|payload (legacy advertisement limit: 24 bytes).") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                item {
+                    Panel("03  Advertising mode") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ChoiceCard("Low", "Battery", advertisingMode == AdvertiseSettings.ADVERTISE_MODE_LOW_POWER,
+                                Modifier.weight(1f)) { advertisingMode = AdvertiseSettings.ADVERTISE_MODE_LOW_POWER }
+                            ChoiceCard("Balanced", "Default", advertisingMode == AdvertiseSettings.ADVERTISE_MODE_BALANCED,
+                                Modifier.weight(1f)) { advertisingMode = AdvertiseSettings.ADVERTISE_MODE_BALANCED }
+                            ChoiceCard("Fast", "Frequent", advertisingMode == AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY,
+                                Modifier.weight(1f)) { advertisingMode = AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY }
+                        }
+                    }
+                }
+                item {
+                    Panel("04  Transmission power") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                AdvertiseSettings.ADVERTISE_TX_POWER_ULTRA_LOW to "Ultra low",
+                                AdvertiseSettings.ADVERTISE_TX_POWER_LOW to "Low",
+                                AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM to "Medium",
+                                AdvertiseSettings.ADVERTISE_TX_POWER_HIGH to "High"
+                            ).forEach { (power, label) ->
+                                ChoiceCard(label, "", transmissionPower == power, Modifier.weight(1f)) {
+                                    transmissionPower = power
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Panel("Broadcast preview") {
+                        Detail("Identifier", advertiserIdentifier.ifBlank { "Required" })
+                        Detail("Payload", advertiserPayload.ifBlank { "Empty" })
+                        Detail("Mode", advertisingModeLabel())
+                        Detail("TX power", transmissionPowerLabel())
+                    }
+                }
+                item {
+                    Button(onClick = onStartAdvertiser, modifier = Modifier.fillMaxWidth().height(54.dp),
+                        enabled = advertiserIdentifier.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Green)) {
+                        Text("◉  Start advertising")
+                    }
+                }
+            }
+            item {
+                Text(status, style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
+            }
+        }
+    }
+
+    @Composable
+    private fun AdvertiserScreen(onStop: () -> Unit) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Text("BLE Advertising", style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold, color = Navy)
+                Text(if (advertising) "Broadcasting to nearby BLE scanners" else "Starting advertiser…",
+                    color = Color.DarkGray)
+            }
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFE7F7F0)),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("●", color = Green, style = MaterialTheme.typography.headlineMedium)
+                        Column {
+                            Text(if (advertising) "ADVERTISING" else "PREPARING",
+                                color = Green, fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge)
+                            Text("Your BLE payload is available to nearby scanners.",
+                                style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
                         }
                     }
                 }
             }
             item {
-                Panel("02  Distance between phones") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        listOf(1, 5, 10).forEach { d ->
-                            ChoiceCard("$d m", "", distance == d, Modifier.weight(1f)) { distance = d }
-                        }
-                    }
+                Panel("Broadcast details") {
+                    Detail("Identifier", advertiserIdentifier)
+                    Detail("Payload", advertiserPayload.ifBlank { "Empty" })
+                    Detail("Data format", "${advertiserIdentifier}|${advertiserPayload}")
+                    Detail("Advertising mode", advertisingModeLabel())
+                    Detail("Transmission power", transmissionPowerLabel())
+                    Detail("Connectable", "No · beacon-style broadcast")
                 }
             }
             item {
-                Panel("03  Trial number") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        (1..3).forEach { t ->
-                            ChoiceCard("Trial $t", "", trial == t, Modifier.weight(1f)) { trial = t }
-                        }
-                    }
-                }
-            }
-            item {
-                Panel("Experiment details") {
-                    Detail("Known advertiser", "TEST01")
-                    Detail("Scan duration", "60 seconds")
-                    Detail("Total planned trials", "18 (2 × 3 × 3)")
-                    Detail("Output", "CSV observations + session metadata")
-                }
-            }
-            item {
-                Button(onClick = onStart, modifier = Modifier.fillMaxWidth().height(54.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Blue)) {
-                    Text("▶  Start 60-second scan")
-                }
-                OutlinedButton(onClick = { screen = 3 },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    Text("View experiment history (${history.size})")
+                Button(onClick = onStop, modifier = Modifier.fillMaxWidth().height(54.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E))) {
+                    Text("■  Stop advertising")
                 }
                 Text(status, modifier = Modifier.padding(top = 8.dp),
                     style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
@@ -560,6 +721,19 @@ class MainActivity : ComponentActivity() {
     private fun modeLabel() = if (mode == ScanSettings.SCAN_MODE_LOW_LATENCY)
         "LOW_LATENCY" else "LOW_POWER"
 
+    private fun advertisingModeLabel() = when (advertisingMode) {
+        AdvertiseSettings.ADVERTISE_MODE_LOW_POWER -> "LOW_POWER"
+        AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY -> "LOW_LATENCY"
+        else -> "BALANCED"
+    }
+
+    private fun transmissionPowerLabel() = when (transmissionPower) {
+        AdvertiseSettings.ADVERTISE_TX_POWER_ULTRA_LOW -> "ULTRA_LOW"
+        AdvertiseSettings.ADVERTISE_TX_POWER_LOW -> "LOW"
+        AdvertiseSettings.ADVERTISE_TX_POWER_HIGH -> "HIGH"
+        else -> "MEDIUM"
+    }
+
     private fun pseudonym(address: String): String {
         val hash = MessageDigest.getInstance("SHA-256")
             .digest("$session:$address".toByteArray(Charsets.UTF_8))
@@ -573,6 +747,7 @@ class MainActivity : ComponentActivity() {
         val bt = adapter
         if (bt == null) { status = "Bluetooth unsupported"; return }
         if (!bt.isEnabled) {
+            pendingBluetoothAction = 1
             status = "Requesting Bluetooth activation…"
             enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
             return
@@ -621,14 +796,85 @@ class MainActivity : ComponentActivity() {
     }
 
     @SuppressLint("MissingPermission")
+    private fun startAdvertising() {
+        if (advertising) return
+        if (!hasPermissions()) { status = "Permissions missing"; return }
+        val bt = adapter
+        if (bt == null) { status = "Bluetooth unsupported"; return }
+        if (!bt.isEnabled) {
+            pendingBluetoothAction = 2
+            status = "Requesting Bluetooth activation…"
+            enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            return
+        }
+        if (!bt.isMultipleAdvertisementSupported) {
+            status = "BLE advertising is not supported on this device"
+            return
+        }
+        val advertiser = bt.bluetoothLeAdvertiser
+        if (advertiser == null) { status = "BLE advertiser unavailable"; return }
+
+        val broadcastData = "${advertiserIdentifier.trim()}|${advertiserPayload.trim()}"
+            .toByteArray(Charsets.UTF_8)
+        if (broadcastData.size > 24) {
+            status = "Identifier and payload must fit in 24 bytes"
+            return
+        }
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(advertisingMode)
+            .setTxPowerLevel(transmissionPower)
+            .setConnectable(false)
+            .build()
+        val data = AdvertiseData.Builder()
+            .addManufacturerData(0xFFFF, broadcastData)
+            .setIncludeDeviceName(false)
+            .build()
+        val newCallback = object : AdvertiseCallback() {
+            override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+                status = "Advertising as ${advertiserIdentifier.trim()}"
+            }
+
+            override fun onStartFailure(errorCode: Int) {
+                advertiseCallback = null
+                advertising = false
+                status = "Advertising failed: $errorCode"
+                screen = 0
+            }
+        }
+        try {
+            advertiseCallback = newCallback
+            advertising = true
+            screen = 4
+            status = "Starting BLE advertiser…"
+            advertiser.startAdvertising(settings, data, newCallback)
+        } catch (e: Exception) {
+            advertiseCallback = null
+            advertising = false
+            screen = 0
+            status = "Advertising error: ${e.message}"
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopAdvertising() {
+        val oldCallback = advertiseCallback
+        advertiseCallback = null
+        advertising = false
+        try { if (oldCallback != null) adapter?.bluetoothLeAdvertiser?.stopAdvertising(oldCallback) }
+        catch (_: Exception) { /* The advertiser may already be stopped by the system. */ }
+        status = "Advertising stopped"
+        screen = 0
+    }
+
+    @SuppressLint("MissingPermission")
     private fun record(result: ScanResult) {
         if (!scanning) return
         val timestamp = (result.timestampNanos - startNanos) / 1_000_000L
         if (timestamp < 0 || timestamp > durationMs) return
         val address = result.device.address ?: return
         val data = result.scanRecord?.getManufacturerSpecificData(0xFFFF)
-        val testId = if (data?.contentEquals("TEST01".toByteArray(Charsets.UTF_8)) == true)
-            "TEST01" else "UNKNOWN"
+        val advertisedIdentifier = data?.toString(Charsets.UTF_8)?.substringBefore("|")
+        val testId = if (advertisedIdentifier == "TEST01") "TEST01" else "UNKNOWN"
         val id = pseudonym(address)
         observations.add(Observation(session, modeLabel(), distance, trial,
             testId, timestamp, result.rssi, id))
@@ -724,6 +970,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         stopScan(false)
+        stopAdvertising()
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
