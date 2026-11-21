@@ -2,10 +2,12 @@ package com.example.blescanner
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -102,6 +104,17 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 status = "Export failed: ${e.message}"
             }
+        }
+    }
+
+    private val enableBluetoothLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK && adapter?.isEnabled == true) {
+            status = "Bluetooth enabled. Starting scan…"
+            startScan()
+        } else {
+            status = "Bluetooth must be enabled to scan"
         }
     }
 
@@ -469,7 +482,11 @@ class MainActivity : ComponentActivity() {
         if (!hasPermissions()) { status = "Permissions missing"; return }
         val bt = adapter
         if (bt == null) { status = "Bluetooth unsupported"; return }
-        if (!bt.isEnabled) { status = "Please enable Bluetooth"; return }
+        if (!bt.isEnabled) {
+            status = "Requesting Bluetooth activation…"
+            enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            return
+        }
         val scanner = bt.bluetoothLeScanner
         if (scanner == null) { status = "BLE scanner unavailable"; return }
 
