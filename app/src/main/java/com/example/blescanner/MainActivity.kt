@@ -21,6 +21,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -30,7 +31,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -237,6 +240,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun LiveScreen(onStop: () -> Unit) {
         val testRecords = observations.filter { it.testId == "TEST01" }
+        val validTestRecords = testRecords.filter { it.rssi in -127..-1 }
         val first = testRecords.minOfOrNull { it.elapsedMs }
         LazyColumn(modifier = Modifier.fillMaxSize().navigationBarsPadding(),
             contentPadding = PaddingValues(16.dp),
@@ -272,6 +276,24 @@ class MainActivity : ComponentActivity() {
                 }
             }
             item {
+                Panel("Live RSSI · TEST01") {
+                    if (validTestRecords.isEmpty()) {
+                        Text("Waiting for valid TEST01 RSSI readings…", color = Color.DarkGray)
+                    } else {
+                        val latest = validTestRecords.takeLast(40)
+                        Detail("Latest reading", "${latest.last().rssi} dBm")
+                        Detail("Showing", "Last ${latest.size} valid reading(s)")
+                        RssiChart(latest.map { it.rssi })
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Stronger  −20 dBm", style = MaterialTheme.typography.labelSmall,
+                                color = Color.Gray)
+                            Text("Weaker  −100 dBm", style = MaterialTheme.typography.labelSmall,
+                                color = Color.Gray)
+                        }
+                    }
+                }
+            }
+            item {
                 Panel("Detected devices") {
                     if (devices.isEmpty()) Text("Waiting for advertisements…")
                     devices.values.sortedBy { it.testId != "TEST01" }.forEach { device ->
@@ -295,8 +317,15 @@ class MainActivity : ComponentActivity() {
                               onHistory: () -> Unit) {
         val known = observations.filter { it.testId == "TEST01" }
         val validRssi = known.map { it.rssi }.filter { it in -127..-1 }
-        val mean = if (validRssi.isEmpty()) "N/A" else
-            String.format(Locale.US, "%.1f dBm", validRssi.average())
+        val sortedRssi = validRssi.sorted()
+        val meanValue = validRssi.takeIf { it.isNotEmpty() }?.average()
+        val medianValue = percentile(sortedRssi, 0.5)
+        val p10Value = percentile(sortedRssi, 0.1)
+        val p90Value = percentile(sortedRssi, 0.9)
+        val standardDeviation = meanValue?.let { mean ->
+            kotlin.math.sqrt(validRssi.map { (it - mean) * (it - mean) }.average())
+        }
+        val mean = meanValue?.let { String.format(Locale.US, "%.1f dBm", it) } ?: "N/A"
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -338,6 +367,22 @@ class MainActivity : ComponentActivity() {
                     Metric("First TEST01", known.minOfOrNull { it.elapsedMs }?.let { "$it ms" }
                         ?: "Not detected", Modifier.weight(1f))
                     Metric("Mean valid RSSI", mean, Modifier.weight(1f))
+                }
+            }
+            item {
+                Panel("Advanced RSSI statistics · TEST01") {
+                    if (validRssi.isEmpty()) {
+                        Text("No valid RSSI readings were collected.", color = Color.DarkGray)
+                    } else {
+                        Detail("Minimum / maximum", "${sortedRssi.first()} / ${sortedRssi.last()} dBm")
+                        Detail("Median", String.format(Locale.US, "%.1f dBm", medianValue))
+                        Detail("Standard deviation", String.format(Locale.US, "%.1f dB", standardDeviation))
+                        Detail("10th–90th percentile", String.format(
+                            Locale.US, "%.1f – %.1f dBm", p10Value, p90Value
+                        ))
+                        Detail("RSSI range", "${sortedRssi.last() - sortedRssi.first()} dB")
+                        Detail("Valid samples", "${validRssi.size} of ${known.size}")
+                    }
                 }
             }
             item {
@@ -465,6 +510,51 @@ class MainActivity : ComponentActivity() {
                     fontWeight = FontWeight.Bold, color = Navy)
             }
         }
+    }
+
+    @Composable
+    private fun RssiChart(readings: List<Int>) {
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(148.dp)
+                .background(Color(0xFFF7FAFF), RoundedCornerShape(12.dp))
+        ) {
+            val strongest = -20f
+            val weakest = -100f
+            fun yFor(rssi: Int): Float =
+                ((strongest - rssi.coerceIn(weakest.toInt(), strongest.toInt())) /
+                    (strongest - weakest)) * size.height
+
+            listOf(-40, -60, -80).forEach { gridRssi ->
+                val y = yFor(gridRssi)
+                drawLine(Color(0xFFD8E1EF), Offset(0f, y), Offset(size.width, y), 1f)
+            }
+            if (readings.size == 1) {
+                drawCircle(Blue, radius = 6f, center = Offset(size.width / 2f, yFor(readings.first())))
+            } else {
+                readings.indices.drop(1).forEach { index ->
+                    val previousX = size.width * (index - 1) / (readings.size - 1)
+                    val currentX = size.width * index / (readings.size - 1)
+                    drawLine(
+                        color = Blue,
+                        start = Offset(previousX, yFor(readings[index - 1])),
+                        end = Offset(currentX, yFor(readings[index])),
+                        strokeWidth = 4f,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+        }
+    }
+
+    private fun percentile(sortedValues: List<Int>, fraction: Double): Double? {
+        if (sortedValues.isEmpty()) return null
+        val position = fraction.coerceIn(0.0, 1.0) * sortedValues.lastIndex
+        val lowerIndex = position.toInt()
+        val upperIndex = (lowerIndex + 1).coerceAtMost(sortedValues.lastIndex)
+        val weight = position - lowerIndex
+        return sortedValues[lowerIndex] + (sortedValues[upperIndex] - sortedValues[lowerIndex]) * weight
     }
 
     private fun modeLabel() = if (mode == ScanSettings.SCAN_MODE_LOW_LATENCY)
