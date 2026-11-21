@@ -136,19 +136,19 @@ and BLE advertiser detection performance.
 - [x] Session results
 - [x] CSV data export
 - [x] Persistent experiment history
-- [ ] Live RSSI visualization
-- [ ] Advanced RSSI statistics
+- [x] Live RSSI visualization
+- [x] Advanced RSSI statistics
 - [ ] Final application validation
 
 ### Phase 2 - BLE Advertiser
 
-- [ ] Dedicated advertiser mode
-- [ ] Scanner and advertiser mode selection
-- [ ] Configurable advertiser identifier
-- [ ] Configurable advertising payload
-- [ ] Advertising mode selection
-- [ ] Transmission power selection
-- [ ] Start and stop advertising controls
+- [x] Dedicated advertiser mode
+- [x] Scanner and advertiser mode selection
+- [x] Configurable advertiser identifier
+- [x] Configurable advertising payload
+- [x] Advertising mode selection
+- [x] Transmission power selection
+- [x] Start and stop advertising controls
 - [ ] Advertising status dashboard
 - [ ] Advertising hardware capability checks
 
