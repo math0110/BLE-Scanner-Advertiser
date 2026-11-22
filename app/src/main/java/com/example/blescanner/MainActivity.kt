@@ -158,6 +158,40 @@ class MainActivity : ComponentActivity() {
         ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
     }
 
+    private fun advertisingCapabilityDetails(): List<Pair<String, String>> {
+        val supportsBle = packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+        if (!supportsBle) return listOf("Bluetooth Low Energy" to "Not supported")
+
+        val canInspectAdapter = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        if (!canInspectAdapter) {
+            return listOf(
+                "Bluetooth Low Energy" to "Supported",
+                "Nearby devices access" to "Grant permission to inspect hardware"
+            )
+        }
+
+        return try {
+            val bt = adapter
+            if (bt == null) {
+                listOf("Bluetooth Low Energy" to "Not supported")
+            } else {
+                buildList {
+                    add("Bluetooth Low Energy" to "Supported")
+                    add("Bluetooth radio" to if (bt.isEnabled) "On" else "Off")
+                    add("BLE advertiser" to if (bt.bluetoothLeAdvertiser != null) "Available" else "Unavailable")
+                    add("Concurrent advertisements" to if (bt.isMultipleAdvertisementSupported) "Supported" else "Not supported")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        add("Controller advertising data" to "${bt.leMaximumAdvertisingDataLength} bytes")
+                    }
+                }
+            }
+        } catch (_: SecurityException) {
+            listOf("Hardware check" to "Bluetooth permission is required")
+        }
+    }
+
     @Composable
     private fun Dashboard() {
         val permissionLauncher = rememberLauncherForActivityResult(
@@ -331,6 +365,7 @@ class MainActivity : ComponentActivity() {
                         Detail("TX power", transmissionPowerLabel())
                     }
                 }
+                item { AdvertisingHardwarePanel() }
                 item {
                     Button(onClick = onStartAdvertiser, modifier = Modifier.fillMaxWidth().height(54.dp),
                         enabled = advertiserIdentifier.isNotBlank(),
@@ -378,15 +413,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
             item {
-                Panel("Broadcast details") {
+                Panel("Advertising status dashboard") {
+                    val dataSize = "${advertiserIdentifier.trim()}|${advertiserPayload.trim()}"
+                        .toByteArray(Charsets.UTF_8).size
+                    Detail("Current state", if (advertising) "Active" else "Starting")
                     Detail("Identifier", advertiserIdentifier)
                     Detail("Payload", advertiserPayload.ifBlank { "Empty" })
-                    Detail("Data format", "${advertiserIdentifier}|${advertiserPayload}")
+                    Detail("Payload size", "$dataSize / 24 bytes")
                     Detail("Advertising mode", advertisingModeLabel())
                     Detail("Transmission power", transmissionPowerLabel())
                     Detail("Connectable", "No · beacon-style broadcast")
                 }
             }
+            item { AdvertisingHardwarePanel() }
             item {
                 Button(onClick = onStop, modifier = Modifier.fillMaxWidth().height(54.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E))) {
@@ -394,6 +433,17 @@ class MainActivity : ComponentActivity() {
                 }
                 Text(status, modifier = Modifier.padding(top = 8.dp),
                     style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
+            }
+        }
+    }
+
+    @Composable
+    private fun AdvertisingHardwarePanel() {
+        val capabilities = advertisingCapabilityDetails()
+        Panel("Advertising hardware capability") {
+            capabilities.forEachIndexed { index, (label, value) ->
+                Detail(label, value)
+                if (index < capabilities.lastIndex) HorizontalDivider()
             }
         }
     }
