@@ -25,6 +25,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -37,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -201,11 +203,22 @@ class MainActivity : ComponentActivity() {
             else "Bluetooth and location permissions are required"
         }
         Column(Modifier.fillMaxSize().background(Pale)) {
-            Column(Modifier.fillMaxWidth().background(Navy).padding(20.dp)) {
-                Text("◈  BLE RESEARCH", color = Color.White,
-                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Scanner & Advertiser Laboratory", color = Color(0xFFDCE9FF),
-                    style = MaterialTheme.typography.bodyMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Navy).padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.logo),
+                    contentDescription = "BLE app logo",
+                    modifier = Modifier.size(52.dp)
+                )
+                Column {
+                    Text("◈  BLE RESEARCH", color = Color.White,
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Scanner & Advertiser Laboratory", color = Color(0xFFDCE9FF),
+                        style = MaterialTheme.typography.bodyMedium)
+                }
             }
             when (screen) {
                 0 -> SetupScreen(
