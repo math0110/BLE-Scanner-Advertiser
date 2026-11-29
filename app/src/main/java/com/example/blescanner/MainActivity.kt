@@ -639,6 +639,30 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun HistoryScreen(onBack: () -> Unit) {
+        var showClearHistoryDialog by remember { mutableStateOf(false) }
+
+        if (showClearHistoryDialog) {
+            AlertDialog(
+                onDismissRequest = { showClearHistoryDialog = false },
+                title = { Text("Clear experiment history?") },
+                text = {
+                    Text("This removes ${history.size} saved session summary(s) from this phone. " +
+                            "Previously exported CSV files will not be deleted.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        clearHistory()
+                        showClearHistoryDialog = false
+                    }) {
+                        Text("Clear history", color = Color(0xFFB3261E))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearHistoryDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
             contentPadding = PaddingValues(start = 16.dp, top = 16.dp,
@@ -651,6 +675,15 @@ class MainActivity : ComponentActivity() {
                 Text("Saved session summaries on this phone", color = Color.DarkGray)
                 OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
                     Text("← Back to experiment setup")
+                }
+                if (history.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { showClearHistoryDialog = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFB3261E))
+                    ) {
+                        Text("Clear saved history (${history.size})")
+                    }
                 }
             }
             if (history.isEmpty()) {
@@ -993,6 +1026,14 @@ class MainActivity : ComponentActivity() {
         }
         getSharedPreferences("ble_research_history", MODE_PRIVATE).edit()
             .putString("sessions", array.toString()).apply()
+    }
+
+    private fun clearHistory() {
+        history.clear()
+        getSharedPreferences("ble_research_history", MODE_PRIVATE).edit()
+            .remove("sessions")
+            .apply()
+        status = "Saved experiment history cleared"
     }
 
     private fun loadHistory() {
