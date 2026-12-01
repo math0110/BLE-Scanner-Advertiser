@@ -1,0 +1,23 @@
+ttfd_s: LL median=0.29, LP median=1.84, U=21, p=0.0934
+hits: LL median=153.00, LP median=19.00, U=81, p=0.0004
+RSSI~dist LOW_LATENCY: rho=-0.95, p=0.00010
+RSSI~dist LOW_POWER: rho=-0.95, p=0.00010
+within-session RSSI SD by mode/dist:
+mode         dist
+LOW_LATENCY  1       2.45
+             5       2.88
+             10      3.00
+LOW_POWER    1       2.62
+             5       2.31
+             10      2.63
+LL/LP hit ratio by distance:
+dist
+1     8.20
+5     7.84
+10    8.69
+distinct IDs by window:
+             ids5       ids10       ids30       ids60      
+             mean   std  mean   std  mean   std  mean   std
+mode                                                       
+LOW_LATENCY  3.22  0.44  3.33  0.71  3.67  0.87  4.44  1.59
+LOW_POWER    1.89  0.93  2.67  0.50  3.11  0.78  3.89  0.60
