@@ -25,6 +25,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -37,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -201,11 +203,22 @@ class MainActivity : ComponentActivity() {
             else "Bluetooth and location permissions are required"
         }
         Column(Modifier.fillMaxSize().background(Pale)) {
-            Column(Modifier.fillMaxWidth().background(Navy).padding(20.dp)) {
-                Text("◈  BLE RESEARCH", color = Color.White,
-                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Scanner & Advertiser Laboratory", color = Color(0xFFDCE9FF),
-                    style = MaterialTheme.typography.bodyMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Navy).padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.logo),
+                    contentDescription = "BLE app logo",
+                    modifier = Modifier.size(52.dp)
+                )
+                Column {
+                    Text("◈  BLE RESEARCH", color = Color.White,
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Scanner & Advertiser Laboratory", color = Color(0xFFDCE9FF),
+                        style = MaterialTheme.typography.bodyMedium)
+                }
             }
             when (screen) {
                 0 -> SetupScreen(
@@ -626,6 +639,30 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun HistoryScreen(onBack: () -> Unit) {
+        var showClearHistoryDialog by remember { mutableStateOf(false) }
+
+        if (showClearHistoryDialog) {
+            AlertDialog(
+                onDismissRequest = { showClearHistoryDialog = false },
+                title = { Text("Clear experiment history?") },
+                text = {
+                    Text("This removes ${history.size} saved session summary(s) from this phone. " +
+                            "Previously exported CSV files will not be deleted.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        clearHistory()
+                        showClearHistoryDialog = false
+                    }) {
+                        Text("Clear history", color = Color(0xFFB3261E))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearHistoryDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
             contentPadding = PaddingValues(start = 16.dp, top = 16.dp,
@@ -638,6 +675,15 @@ class MainActivity : ComponentActivity() {
                 Text("Saved session summaries on this phone", color = Color.DarkGray)
                 OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
                     Text("← Back to experiment setup")
+                }
+                if (history.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { showClearHistoryDialog = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFB3261E))
+                    ) {
+                        Text("Clear saved history (${history.size})")
+                    }
                 }
             }
             if (history.isEmpty()) {
@@ -980,6 +1026,14 @@ class MainActivity : ComponentActivity() {
         }
         getSharedPreferences("ble_research_history", MODE_PRIVATE).edit()
             .putString("sessions", array.toString()).apply()
+    }
+
+    private fun clearHistory() {
+        history.clear()
+        getSharedPreferences("ble_research_history", MODE_PRIVATE).edit()
+            .remove("sessions")
+            .apply()
+        status = "Saved experiment history cleared"
     }
 
     private fun loadHistory() {
