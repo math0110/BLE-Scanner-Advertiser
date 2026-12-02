@@ -54,13 +54,17 @@ private val Green = Color(0xFF087F55)
 
 private data class Observation(
     val session: String, val mode: String, val distance: Int, val trial: Int,
-    val testId: String, val elapsedMs: Long, val rssi: Int, val pseudonym: String
+    val testId: String, val elapsedMs: Long, val rssi: Int, val pseudonym: String,
+    val deviceKey: String
 )
 
 private data class DeviceView(
-    val pseudonym: String, val testId: String, val rssi: Int, val firstMs: Long,
-    val lastMs: Long, val count: Int
-)
+    val key: String, val testId: String, val rssi: Int, val firstMs: Long,
+    val lastMs: Long, val count: Int, val addresses: Set<String>
+) {
+    // Distinct address hashes seen for this identity, minus the first one.
+    val addressChanges: Int get() = (addresses.size - 1).coerceAtLeast(0)
+}
 
 private data class SessionSummary(
     val id: String, val mode: String, val distance: Int, val trial: Int,
@@ -68,6 +72,10 @@ private data class SessionSummary(
     val knownCount: Int, val firstMs: Long?, val meanRssi: Double?,
     val timestamp: Long
 )
+
+private const val UNKNOWN_ID = "UNKNOWN"
+private const val KNOWN_PREFIX = "TEST"
+private fun Observation.isKnown() = testId != UNKNOWN_ID
 
 class MainActivity : ComponentActivity() {
     private val manager by lazy { getSystemService(BLUETOOTH_SERVICE) as BluetoothManager }
@@ -165,7 +173,7 @@ class MainActivity : ComponentActivity() {
         if (!supportsBle) return listOf("Bluetooth Low Energy" to "Not supported")
 
         val canInspectAdapter = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+                ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
                 PackageManager.PERMISSION_GRANTED
         if (!canInspectAdapter) {
             return listOf(
@@ -300,7 +308,7 @@ class MainActivity : ComponentActivity() {
                 }
                 item {
                     Panel("Scanner details") {
-                        Detail("Known advertiser", "TEST01")
+                        Detail("Known advertisers", "Identifier starts with TEST")
                         Detail("Scan duration", "60 seconds")
                         Detail("Output", "CSV observations + session metadata")
                     }
@@ -463,7 +471,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun LiveScreen(onStop: () -> Unit) {
-        val testRecords = observations.filter { it.testId == "TEST01" }
+        val testRecords = observations.filter { it.isKnown() }
         val validTestRecords = testRecords.filter { it.rssi in -127..-1 }
         val first = testRecords.minOfOrNull { it.elapsedMs }
         LazyColumn(modifier = Modifier.fillMaxSize().navigationBarsPadding(),
@@ -490,19 +498,32 @@ class MainActivity : ComponentActivity() {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Metric("Advertisements", "${observations.size}", Modifier.weight(1f))
-                    Metric("Known TEST01", "${testRecords.size}", Modifier.weight(1f))
+                    Metric("Known advertisers", "${testRecords.size}", Modifier.weight(1f))
                 }
             }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Metric("Unique devices", "${devices.size}", Modifier.weight(1f))
-                    Metric("First TEST01", first?.let { "$it ms" } ?: "Not yet", Modifier.weight(1f))
+                    Metric("Unique (identity)", "${devices.size}", Modifier.weight(1f))
+                    Metric("First known", first?.let { "$it ms" } ?: "Not yet", Modifier.weight(1f))
                 }
             }
             item {
-                Panel("Live RSSI · TEST01") {
+                Panel("Device identity") {
+                    Detail("Unique by address", "${observations.map { it.pseudonym }.distinct().size}")
+                    Detail("Unique by identity", "${devices.size}")
+                    val rotated = devices.values.filter { it.testId != UNKNOWN_ID && it.addressChanges > 0 }
+                    if (rotated.isEmpty()) Text("No address changes detected for known advertisers.",
+                        style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
+                    rotated.forEach {
+                        Text("${it.testId}: address changed ${it.addressChanges} time(s)",
+                            style = MaterialTheme.typography.bodySmall, color = Color(0xFF9A6500))
+                    }
+                }
+            }
+            item {
+                Panel("Live RSSI · known advertisers") {
                     if (validTestRecords.isEmpty()) {
-                        Text("Waiting for valid TEST01 RSSI readings…", color = Color.DarkGray)
+                        Text("Waiting for valid RSSI readings from known advertisers…", color = Color.DarkGray)
                     } else {
                         val latest = validTestRecords.takeLast(40)
                         Detail("Latest reading", "${latest.last().rssi} dBm")
@@ -520,9 +541,10 @@ class MainActivity : ComponentActivity() {
             item {
                 Panel("Detected devices") {
                     if (devices.isEmpty()) Text("Waiting for advertisements…")
-                    devices.values.sortedBy { it.testId != "TEST01" }.forEach { device ->
+                    devices.values.sortedBy { it.testId == UNKNOWN_ID }.forEach { device ->
                         Detail(device.testId, "${device.rssi} dBm · ${device.count} received")
-                        Text("ID: ${device.pseudonym}",
+                        Text(if (device.testId == UNKNOWN_ID) "ID: ${device.key}"
+                        else "Identity: ${device.key} · ${device.addresses.size} address(es)",
                             style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         HorizontalDivider(Modifier.padding(vertical = 6.dp))
                     }
@@ -539,7 +561,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ResultsScreen(onExport: () -> Unit, onNew: () -> Unit,
                               onHistory: () -> Unit) {
-        val known = observations.filter { it.testId == "TEST01" }
+        val known = observations.filter { it.isKnown() }
         val validRssi = known.map { it.rssi }.filter { it in -127..-1 }
         val sortedRssi = validRssi.sorted()
         val meanValue = validRssi.takeIf { it.isNotEmpty() }?.average()
@@ -577,24 +599,42 @@ class MainActivity : ComponentActivity() {
                     Detail("Distance", "$distance m")
                     Detail("Trial", "$trial")
                     Detail("Elapsed", String.format(Locale.US, "%.1f s", elapsedMs / 1000.0))
-                    Detail("Known advertiser", "TEST01")
+                    Detail("Known advertisers", knownLabels())
                 }
             }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Metric("All advertisements", "${observations.size}", Modifier.weight(1f))
-                    Metric("TEST01 observations", "${known.size}", Modifier.weight(1f))
+                    Metric("Known observations", "${known.size}", Modifier.weight(1f))
                 }
             }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Metric("First TEST01", known.minOfOrNull { it.elapsedMs }?.let { "$it ms" }
+                    Metric("First known", known.minOfOrNull { it.elapsedMs }?.let { "$it ms" }
                         ?: "Not detected", Modifier.weight(1f))
                     Metric("Mean valid RSSI", mean, Modifier.weight(1f))
                 }
             }
             item {
-                Panel("Advanced RSSI statistics · TEST01") {
+                Panel("Device identity") {
+                    val byAddress = observations.map { it.pseudonym }.distinct().size
+                    Detail("Unique by address (naive)", "$byAddress")
+                    Detail("Unique by identity (corrected)", "${devices.size}")
+                    Detail("Inflation from address changes", "${byAddress - devices.size}")
+                    val rotated = devices.values.filter { it.testId != UNKNOWN_ID && it.addressChanges > 0 }
+                    if (rotated.isEmpty()) Text("No address changes detected for known advertisers.",
+                        style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
+                    rotated.forEach {
+                        Text("${it.testId}: address changed ${it.addressChanges} time(s)",
+                            style = MaterialTheme.typography.bodySmall, color = Color(0xFF9A6500))
+                    }
+                    Text("Unknown devices have no identifier, so their count stays address-based " +
+                            "and is an upper bound.",
+                        style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                }
+            }
+            item {
+                Panel("Advanced RSSI statistics · known advertisers") {
                     if (validRssi.isEmpty()) {
                         Text("No valid RSSI readings were collected.", color = Color.DarkGray)
                     } else {
@@ -701,8 +741,8 @@ class MainActivity : ComponentActivity() {
                         Detail("Status", if (h.completed) "Completed" else "Stopped early")
                         Detail("Duration", String.format(Locale.US, "%.1f s", h.elapsedMs / 1000.0))
                         Detail("All advertisements", "${h.total}")
-                        Detail("TEST01 observations", "${h.knownCount}")
-                        Detail("First TEST01", h.firstMs?.let { "$it ms" } ?: "Not detected")
+                        Detail("Known observations", "${h.knownCount}")
+                        Detail("First known", h.firstMs?.let { "$it ms" } ?: "Not detected")
                         Detail("Mean valid RSSI", h.meanRssi?.let {
                             String.format(Locale.US, "%.1f dBm", it)
                         } ?: "N/A")
@@ -781,7 +821,7 @@ class MainActivity : ComponentActivity() {
             val weakest = -100f
             fun yFor(rssi: Int): Float =
                 ((strongest - rssi.coerceIn(weakest.toInt(), strongest.toInt())) /
-                    (strongest - weakest)) * size.height
+                        (strongest - weakest)) * size.height
 
             listOf(-40, -60, -80).forEach { gridRssi ->
                 val y = yFor(gridRssi)
@@ -813,6 +853,10 @@ class MainActivity : ComponentActivity() {
         val weight = position - lowerIndex
         return sortedValues[lowerIndex] + (sortedValues[upperIndex] - sortedValues[lowerIndex]) * weight
     }
+
+    private fun knownLabels(): String =
+        observations.filter { it.isKnown() }.map { it.testId }.distinct().sorted()
+            .joinToString(", ").ifEmpty { "None detected" }
 
     private fun modeLabel() = if (mode == ScanSettings.SCAN_MODE_LOW_LATENCY)
         "LOW_LATENCY" else "LOW_POWER"
@@ -970,13 +1014,18 @@ class MainActivity : ComponentActivity() {
         val address = result.device.address ?: return
         val data = result.scanRecord?.getManufacturerSpecificData(0xFFFF)
         val advertisedIdentifier = data?.toString(Charsets.UTF_8)?.substringBefore("|")
-        val testId = if (advertisedIdentifier == "TEST01") "TEST01" else "UNKNOWN"
+        val isKnown = advertisedIdentifier != null && advertisedIdentifier.startsWith(KNOWN_PREFIX)
+        val testId = if (isKnown) advertisedIdentifier!! else UNKNOWN_ID
         val id = pseudonym(address)
+        // Known advertisers are keyed by payload identifier, so a changed Bluetooth address
+        // does not create a new device. Unknown devices fall back to the address hash.
+        val key = if (isKnown) testId else id
         observations.add(Observation(session, modeLabel(), distance, trial,
-            testId, timestamp, result.rssi, id))
-        val prior = devices[id]
-        devices[id] = DeviceView(id, testId, result.rssi,
-            prior?.firstMs ?: timestamp, timestamp, (prior?.count ?: 0) + 1)
+            testId, timestamp, result.rssi, id, key))
+        val prior = devices[key]
+        devices[key] = DeviceView(key, testId, result.rssi,
+            prior?.firstMs ?: timestamp, timestamp, (prior?.count ?: 0) + 1,
+            (prior?.addresses ?: emptySet()) + id)
     }
 
     @SuppressLint("MissingPermission")
@@ -999,7 +1048,7 @@ class MainActivity : ComponentActivity() {
 
     private fun saveSessionSummary() {
         if (session.isBlank() || history.any { it.id == session }) return
-        val known = observations.filter { it.testId == "TEST01" }
+        val known = observations.filter { it.isKnown() }
         val valid = known.map { it.rssi }.filter { it in -127..-1 }
         history.add(0, SessionSummary(
             id = session, mode = modeLabel(), distance = distance, trial = trial,
@@ -1063,11 +1112,11 @@ class MainActivity : ComponentActivity() {
     private fun buildCsv(): String {
         // A SESSION row preserves zero-detection trials; event rows contain observations.
         val lines = mutableListOf(
-            "record_type,session_id,scan_mode,distance_m,trial,planned_duration_ms,actual_duration_ms,completed,test_id,timestamp_ms,rssi_dbm,device_id",
-            "SESSION,$session,${modeLabel()},$distance,$trial,$durationMs,$elapsedMs,$completed,TEST01,,,"
+            "record_type,session_id,scan_mode,distance_m,trial,planned_duration_ms,actual_duration_ms,completed,test_id,timestamp_ms,rssi_dbm,device_id,device_key",
+            "SESSION,$session,${modeLabel()},$distance,$trial,$durationMs,$elapsedMs,$completed,TEST01,,,,"
         )
         observations.forEach { r ->
-            lines.add("ADVERTISEMENT,${r.session},${r.mode},${r.distance},${r.trial},$durationMs,$elapsedMs,$completed,${r.testId},${r.elapsedMs},${r.rssi},${r.pseudonym}")
+            lines.add("ADVERTISEMENT,${r.session},${r.mode},${r.distance},${r.trial},$durationMs,$elapsedMs,$completed,${r.testId},${r.elapsedMs},${r.rssi},${r.pseudonym},${r.deviceKey}")
         }
         return lines.joinToString("\n") + "\n"
     }
@@ -1079,4 +1128,3 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 }
-
